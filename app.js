@@ -99,17 +99,14 @@ async function signHeaders(pathWithQuery) {
 function mediaUrl(p) {
   if (!p) return '';
   if (/^https?:\/\//i.test(p)) return p;
-  // Worker 返回的 /media?url=... 是它自己的代理接口，必须拼到 Worker 域名；
-  // 源站没有 /media 接口，拼到 SITE 会 404，封面就裂了。
   if (/^\/(media|raw|hls\.js)/.test(p)) return WORKER + p;
   if (p.charAt(0) === '/') return SITE + p;
   return p;
 }
 
 // 生成 img 标签。
-// Worker 的 /media 接口已把封面解密成明文图片并返回 CORS，
-// 浏览器 <img src> 可直接显示，无需前端再解密。只有源站原始密文 URL
-// （http 直链）才需要 data-src + JS 解密，那种极少见。
+// 源站封面是 AES 密文但带 CORS 与 90 天缓存，浏览器直连拉取 + 前端解密
+// 比走 Worker 代理快一个数量级（Worker 出网慢且无边缘缓存）。
 function imgTag(url, alt, cls) {
   const real = mediaUrl(url);
   const ph = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
@@ -117,11 +114,6 @@ function imgTag(url, alt, cls) {
   );
   const klass = cls ? ' class="' + cls + '"' : '';
   if (!real) return '<img src="' + ph + '"' + klass + ' loading="lazy" alt="' + esc(alt || '') + '">';
-  // /media /raw /hls.js 是 Worker 代理，已解密/明文，直接 src
-  if (/^\/(media|raw|hls\.js)/.test(url) || /^https?:\/\/huangguo\.zhouxunmi\.top\/(media|raw)/.test(real)) {
-    return '<img src="' + esc(real) + '"' + klass + ' loading="lazy" alt="' + esc(alt || '') + '" onerror="this.onerror=null;this.src=\'' + ph + '\'">';
-  }
-  // 其他源站直链（可能是密文）走旧的 data-src 解密链路
   return '<img src="' + ph + '" data-src="' + esc(real) + '"' + klass + ' loading="lazy" alt="' + esc(alt || '') + '">';
 }
 
@@ -346,43 +338,106 @@ async function loadMeta() {
   return { cats: CATS_FALLBACK, sorts: SORTS_FALLBACK };
 }
 
-// ===== 页面级接口：统一走 Worker（源站新接口结构/跨域/加密由 Worker 处理） =====
-async function wapi(path) {
-  const sig = await signHeaders('/api' + path);
-  const r = await fetch(WORKER + '/api' + path, { headers: Object.assign({ 'Accept': 'application/json, text/plain, */*' }, sig) });
-  if (!r.ok) throw Error('HTTP ' + r.status);
-  return r.json();
+// ===== 页面级接口：浏览器直连源站（ACAO=*），Worker 仅兜底 =====
+// 源站 API 直连 ~0.9s，走 Worker 因出网慢要数十秒。
+async function rawApi(path) {
+  const target = translatePath(path);
+  const url = SITE + '/api' + target;
+  try {
+    const r = await fetch(url, { headers: Object.assign({}, UA_HEADERS) });
+    if (!r.ok) throw Error('HTTP ' + r.status);
+    const j = await r.json();
+    if (j && j.data) return { raw: j, source: 'site' };
+    throw Error('bad payload');
+  } catch (e) {
+    const r2 = await fetch(WORKER + '/api' + path, {
+      headers: Object.assign({}, UA_HEADERS)
+    });
+    if (!r2.ok) throw e;
+    return { raw: await r2.json(), source: 'worker' };
+  }
+}
+function pageOf(d, page, size) {
+  const list = (d && d.list) || [];
+  return { list, page: (d && d.page) || page, pagecount: (d && d.pagecount) || 1, total: (d && d.total) || list.length };
 }
 async function getCategory(tid, sort, page, size) {
-  const d = await wapi('/category/' + encodeURIComponent(tid) + '?page=' + page + '&size=' + size + '&sort=' + encodeURIComponent(sort || 'latest'));
-  const list = (d && d.list) || [];
-  return { list, page: (d && d.page) || page, pagecount: (d && d.pagecount) || 1, total: (d && d.total) || list.length, source: (d && d.source) || 'worker' };
+  const q = '/category/' + encodeURIComponent(tid) + '?page=' + page + '&size=' + size + '&sort=' + encodeURIComponent(sort || 'latest');
+  const { raw, source } = await rawApi(q);
+  const r = (raw && raw.list) ? pageOf(raw, page, size) : (() => {
+    const items = (raw && raw.data && raw.data.items) || [];
+    const pg = (raw && raw.data && raw.data.pagination) || {};
+    return { list: items.map(fromItem), page: pg.page || page, pagecount: pg.pages || 1, total: pg.total || items.length };
+  })();
+  r.source = source;
+  return r;
 }
 async function getDetail(id) {
-  const d = await wapi('/detail/' + encodeURIComponent(id));
-  const it = (d && d.list && d.list[0]) || {};
-  return { item: it, episodes: it.episodes || [], raw: it };
+  const { raw, source } = await rawApi('/detail/' + encodeURIComponent(id));
+  if (raw && raw.list) {
+    const it = (raw.list[0]) || {};
+    return { item: it, episodes: it.episodes || [], raw: it };
+  }
+  const d = (raw && raw.data) || {};
+  const eps = (d.episodes || []).map((e) => ({ ep: String(e.ep_num), title: '第' + e.ep_num + '集', url: '' }));
+  const it = fromItem(d);
+  it.vod_desc = d.description || '';
+  it.vod_score = d.score || '';
+  it.vod_tags = d.tags || [];
+  it.vod_episode_count = d.episode_count || eps.length;
+  it.vod_finished = !!d.is_finished;
+  it.vod_author = (d.author && d.author.name) || '';
+  it.vod_hot = (d.counts && d.counts.hot) || d.hot || 0;
+  it.vod_created = d.created_at || '';
+  it.episodes = eps;
+  return { item: it, episodes: eps, raw: d };
 }
 async function getTopics(slug, page, size) {
-  const q = slug ? '/topics?slug=' + encodeURIComponent(slug) + '&page=' + page + '&size=' + size : '/topics?size=' + size;
-  const d = await wapi(q);
-  const list = (d && d.list) || [];
-  return { list, page: (d && d.page) || page, pagecount: (d && d.pagecount) || 1, total: (d && d.total) || list.length };
+  if (slug) {
+    try {
+      const r = await fetch(SITE + '/api/topics/' + encodeURIComponent(slug) + '?page=' + page + '&size=' + size, { headers: UA_HEADERS });
+      const j = await r.json();
+      const d = (j && j.data) || {};
+      const items = (d.videos && d.videos.items) || [];
+      const pg = (d.videos && d.videos.pagination) || {};
+      return { list: items.map(fromItem), page: pg.page || page, pagecount: pg.pages || 1, total: pg.total || items.length };
+    } catch (e) {
+      return { list: [], page, pagecount: 1, total: 0 };
+    }
+  }
+  const { raw } = await rawApi('/topics?size=' + size);
+  if (raw && raw.list) return pageOf(raw, page, size);
+  const items = (raw && raw.data && raw.data.items) || [];
+  return { list: items.map((t) => ({ vod_id: 'topic_' + (t.slug || ''), vod_name: cleanTitle(t.title), vod_pic: mediaUrl(t.cover || ''), vod_remarks: (t.video_count || 0) + ' 部' })), page: 1, pagecount: 1, total: items.length };
 }
 async function getChigua(cate, page, size) {
-  const d = await wapi('/chigua?cate=' + encodeURIComponent(cate || 'all') + '&page=' + page + '&size=' + size);
-  const list = (d && d.list) || [];
-  return { list, page: (d && d.page) || page, pagecount: (d && d.pagecount) || 1, total: (d && d.total) || list.length };
+  const q = '/posts?page=' + page + '&size=' + size;
+  const { raw } = await rawApi(q);
+  if (raw && raw.list) return pageOf(raw, page, size);
+  const d = (raw && raw.data) || {};
+  const items = d.items || [];
+  return {
+    list: items.map((p) => ({ vod_id: 'archives_' + p.id, vod_name: cleanTitle(p.title || p.content || ''), vod_pic: mediaUrl(p.cover || ''), vod_remarks: p.created_at || '' })),
+    page: (d.pagination && d.pagination.page) || page,
+    pagecount: (d.pagination && d.pagination.pages) || 1,
+    total: (d.pagination && d.pagination.total) || items.length
+  };
 }
 async function getRanks(type, page, size) {
-  const d = await wapi('/ranks/' + encodeURIComponent(type || 'hot') + '?page=' + page + '&size=' + size);
-  const list = (d && d.list) || [];
-  return { list, page: (d && d.page) || page, pagecount: (d && d.pagecount) || 1, total: (d && d.total) || list.length };
+  const q = '/ranks/' + encodeURIComponent(type || 'hot') + '?page=' + page + '&size=' + size;
+  const { raw } = await rawApi(q);
+  if (raw && raw.list) return pageOf(raw, page, size);
+  const items = (raw && raw.data && raw.data.items) || [];
+  return { list: items.map(fromItem), page, pagecount: 1, total: items.length };
 }
 async function getSearch(kw, page, size) {
-  const d = await wapi('/search/' + encodeURIComponent(kw) + '?page=' + page + '&size=' + size);
-  const list = (d && d.list) || [];
-  return { list, page: (d && d.page) || page, pagecount: (d && d.pagecount) || 1, total: (d && d.total) || list.length };
+  const q = '/search?q=' + encodeURIComponent(kw) + '&page=' + page + '&size=' + size;
+  const { raw } = await rawApi(q);
+  if (raw && raw.list) return pageOf(raw, page, size);
+  const d = (raw && raw.data) || {};
+  const items = d.items || [];
+  const pg = d.pagination || {};
+  return { list: items.map(fromItem), page: pg.page || page, pagecount: pg.pages || 1, total: pg.total || items.length };
 }
 
 // ===== 浏览器端取播放地址：直连源站的加密通道 =====
