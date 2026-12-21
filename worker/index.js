@@ -572,10 +572,18 @@ function dxPacket(method,path,obj){
 }
 // 播放地址缓存：dx150 握手慢且地址带时效签名，缓存短 TTL 避免重复握手。
 const PLAY_TTL = 180;
-function jsonPlay(data) {
+// 缓存条目必须带 public，Cloudflare Cache API 才会接受 put；
+// 但返回给客户端时改用 jsonPlayNoCache，避免边缘 CDN 长期缓存带签名的播放地址。
+function jsonPlayForCache(data) {
   return new Response(JSON.stringify(data), {
     status: 200,
     headers: { ...CORS, 'content-type': 'application/json;charset=utf-8', 'cache-control': 'public,max-age=' + PLAY_TTL }
+  });
+}
+function jsonPlayNoCache(data) {
+  return new Response(JSON.stringify(data), {
+    status: 200,
+    headers: { ...CORS, 'content-type': 'application/json;charset=utf-8', 'cache-control': 'private,no-store' }
   });
 }
 async function playViaDx(id,ep){
@@ -690,7 +698,10 @@ async function handle(request) {
           const cache = caches.default;
           const ck = new Request(origin + '/__play__' + idMatch + '_' + epParam);
           const hit = await cache.match(ck);
-          if (hit) return hit;
+          if (hit) {
+            const data = await hit.json();
+            return jsonPlayNoCache(data);
+          }
         } catch (e) {}
       }
       if (idMatch) {
@@ -711,9 +722,9 @@ async function handle(request) {
             try {
               const cache = caches.default;
               const ck = new Request(origin + '/__play__' + idMatch + '_' + epParam);
-              await cache.put(ck, jsonPlay(payload));
+              await cache.put(ck, jsonPlayForCache(payload));
             } catch (e) {}
-            return jsonPlay(payload);
+            return jsonPlayNoCache(payload);
           }
         } catch (e) {}
       }
