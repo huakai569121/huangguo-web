@@ -524,7 +524,7 @@ function m3u8Info(text) {
 const DX_PROTOCOL='dx150-edge-v1';
 const DX_EP={user:'/api/user/request',playback:'/api/playback/request',public:'/api/public/request',dynamic:'/api/dynamic/request'};
 // 加密通道只对白名单 Origin 放行：源站对 github.io 等外部 Origin 返回 403，Worker 出口不带 Origin 才能握手。
-const ALLOWED_ORIGINS = ['https://drdrdrrddrdr.github.io'];
+const ALLOWED_ORIGINS = ['https://drdrdrrddrdr.github.io', 'https://huakai569121.github.io'];
 const SIGN_SECRET = 'hg-dx150-2026-11-w7Qm4pLz';
 let _hk = null;
 function dxB64u(b){let s='';for(let i=0;i<b.length;i+=8192)s+=String.fromCharCode.apply(null,b.subarray(i,i+8192));return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');}
