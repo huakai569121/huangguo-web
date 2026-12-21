@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>播放 · 黄果解析</title>
-<link rel="stylesheet" href="style.css?v=20261221d">
-<link rel="stylesheet" href="play.css?v=20261221d">
+<link rel="stylesheet" href="style.css?v=20261221e">
+<link rel="stylesheet" href="play.css?v=20261221e">
 </head>
 <body class="play-body">
 <header class="topbar">
@@ -76,7 +76,10 @@
 <footer>内容来自公开站点，仅作技术演示。请遵守当地法律法规与版权规则。</footer>
 
 <script src="https://huangguo.zhouxunmi.top/hls.js"></script>
-<script src="app.js?v=20261221d"></script>
+<script>
+if ('serviceWorker' in navigator) { navigator.serviceWorker.register('sw.js').catch(function(){}); }
+</script>
+<script src="app.js?v=20261221e"></script>
 <script>
 const $=s=>document.querySelector(s);
 let hlsPlayer=null;
@@ -213,22 +216,58 @@ function markActive(ep){
   $('#btn-next').disabled=i<0||i>=DATA.episodes.length-1;
 }
 
+const PREFETCH_TTL = 3 * 60 * 1000;
+const playCache = new Map();
+function cacheKey(id,ep){return id+'#'+ep}
+function getCached(id,ep){
+  const v=playCache.get(cacheKey(id,ep));
+  if(v && Date.now()-v.t < PREFETCH_TTL) return v.d;
+  playCache.delete(cacheKey(id,ep));
+  return null;
+}
+async function prefetchEpisode(id,ep){
+  const k=cacheKey(id,ep);
+  if(playCache.has(k))return;
+  try{
+    const d=await getPlay(id, String(ep));
+    if(d&&d.url)playCache.set(k,{t:Date.now(),d});
+  }catch(e){}
+}
+function prefetchNext(){
+  const i=DATA.episodes.findIndex(e=>String(e.ep)===String(DATA.ep));
+  const n=DATA.episodes[i+1];
+  if(n)prefetchEpisode(DATA.id, n.ep);
+}
+
 async function loadEpisode(ep,push){
   DATA.ep=String(ep);
   markActive(DATA.ep);
   if(push){const u=new URL(location.href);u.searchParams.set('id',DATA.id);u.searchParams.set('ep',DATA.ep);history.replaceState(null,'',u)}
-  setPlayerStatus('正在解析第'+DATA.ep+'集…');
   setWarn('');
+  // 命中预取缓存则直接播放，跳过解析等待
+  let d=getCached(DATA.id, DATA.ep);
+  if(d){
+    $('#btn-source').href=d.url;
+    const parts=['数据源 '+(d.source==='dx150'?'加密接口':'页面数据')+' · 预取命中'];
+    if(d.declaredDuration)parts.push('本集 '+fmtDur(d.declaredDuration));
+    setPlayerStatus(parts.join(' · '));
+    playStream(d.url, d.proxy || null, false);
+    prefetchNext();
+    return;
+  }
+  setPlayerStatus('正在解析第'+DATA.ep+'集…');
   $('#player-loading').style.display='';
   try{
     // 播放地址只能经 Worker 取：源站加密端点拦截了 github.io 的 Origin
-    const d=await getPlay(DATA.id, DATA.ep);
+    d=await getPlay(DATA.id, DATA.ep);
     if(!d.url)throw Error('未取到播放地址');
+    playCache.set(cacheKey(DATA.id,DATA.ep),{t:Date.now(),d});
     $('#btn-source').href=d.url;
     const parts=['数据源 '+(d.source==='dx150'?'加密接口':'页面数据')];
     if(d.declaredDuration)parts.push('本集 '+fmtDur(d.declaredDuration));
     setPlayerStatus(parts.join(' · '));
     playStream(d.url, d.proxy || null, false);
+    prefetchNext();
   }catch(e){
     setPlayerStatus('播放地址解析失败，请换一集重试','bad');
     $('#player-loading').textContent='解析失败';

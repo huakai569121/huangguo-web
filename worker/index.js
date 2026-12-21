@@ -570,6 +570,14 @@ function dxPacket(method,path,obj){
   const bytes=new TextEncoder().encode(obj===undefined?'':JSON.stringify(obj));
   return {method,path,body:dxB64(bytes),content_type:obj===undefined?'':'application/json',visitor_id:''};
 }
+// 播放地址缓存：dx150 握手慢且地址带时效签名，缓存短 TTL 避免重复握手。
+const PLAY_TTL = 180;
+function jsonPlay(data) {
+  return new Response(JSON.stringify(data), {
+    status: 200,
+    headers: { ...CORS, 'content-type': 'application/json;charset=utf-8', 'cache-control': 'public,max-age=' + PLAY_TTL }
+  });
+}
 async function playViaDx(id,ep){
   const base=SITE;
   const r=await dxCall('playback',base,dxPacket('POST','/api/videos/'+id+'/episodes/'+ep+'/playback',{}));
@@ -676,6 +684,15 @@ async function handle(request) {
       const rawParam = decodeURIComponent(url.searchParams.get('url') || '');
       const epParam = url.searchParams.get('ep') || '1';
       const idMatch = (String(rawParam).match(/\/video\/(\d+)/) || String(rawParam).match(/^(\d+)$/) || [])[1] || '';
+      // 查缓存：key 用 id+ep，与签名/window 无关，命中直接返回，跳过握手
+      if (idMatch) {
+        try {
+          const cache = caches.default;
+          const ck = new Request(origin + '/__play__' + idMatch + '_' + epParam);
+          const hit = await cache.match(ck);
+          if (hit) return hit;
+        } catch (e) {}
+      }
       if (idMatch) {
         try {
           const dx = await playViaDx(idMatch, epParam);
@@ -690,7 +707,13 @@ async function handle(request) {
                 probe = { duration: Math.round(sec * 10) / 10, segments: (t.match(/#EXTINF/g) || []).length };
               }
             } catch (e) {}
-            return json({ url: dx.url, proxy: origin + '/raw?url=' + encodeURIComponent(dx.url), preferDirect: true, id: idMatch, ep: epParam, hevc: dx.hevc || '', source: 'dx150', declaredDuration: probe ? probe.duration : 0, workerProbe: probe });
+            const payload = { url: dx.url, proxy: origin + '/raw?url=' + encodeURIComponent(dx.url), preferDirect: true, id: idMatch, ep: epParam, hevc: dx.hevc || '', source: 'dx150', declaredDuration: probe ? probe.duration : 0, workerProbe: probe };
+            try {
+              const cache = caches.default;
+              const ck = new Request(origin + '/__play__' + idMatch + '_' + epParam);
+              await cache.put(ck, jsonPlay(payload));
+            } catch (e) {}
+            return jsonPlay(payload);
           }
         } catch (e) {}
       }
