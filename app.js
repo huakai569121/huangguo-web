@@ -27,6 +27,9 @@ const coverCache = new Map();
 function looksLikeImage(u) {
   if (!u) return false;
   if (/cover-placeholder|logo-huangguo|\.svg|mc\.yandex|google-analytics|pixel|tracker|\/icons\//i.test(u)) return false;
+  // Worker 封面代理 /media?url=... 的参数被 URL 编码，不以 .jpg? 结尾，
+  // 必须显式放行，否则 decryptCover 直接跳过，封面留空。
+  if (/(^|\/)(media|raw)\?url=/i.test(u)) return true;
   return /\.(jpg|jpeg|png|webp)(\?|$)/i.test(u);
 }
 
