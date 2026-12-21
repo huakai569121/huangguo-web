@@ -13,7 +13,7 @@
 // 7. 播放解析优先用官方 /api/videos/{id}/play，并**对比声明时长与实际 m3u8 时长**，
 //    当源站只下发占位/预览片段时以 incomplete 标记返回，供前端如实提示（而非误判为解析失败）。
 
-const SITE = 'https://huangguoai.com';
+const SITE = 'https://huangguodrama.io';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36';
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -95,6 +95,27 @@ function magic(b) {
   return '';
 }
 
+let _cdn = null;
+function cdnHeaders() {
+  const h = { 'User-Agent': UA, 'Referer': SITE + '/' };
+  if (_cdn && _cdn.authKey) h[_cdn.authKey] = _cdn.authValue || '';
+  return h;
+}
+async function hmacHex(msg) {
+  if (!_hk) _hk = await crypto.subtle.importKey('raw', new TextEncoder().encode(SIGN_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', _hk, new TextEncoder().encode(msg)));
+  return Array.from(sig).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+async function verifySig(request, url) {
+  const ts = Number(request.headers.get('X-HG-Ts') || 0);
+  const sig = request.headers.get('X-HG-Sig') || '';
+  if (!ts || !sig) return false;
+  const win = Math.floor(Date.now() / 1000 / 300);
+  const w = Math.floor(ts / 300);
+  if (Math.abs(win - w) > 1) return false;
+  const want = await hmacHex(w + '\n' + url.pathname + url.search);
+  return want === sig;
+}
 async function request(u, type) {
   try {
     const r = await fetch(u, {
@@ -238,8 +259,9 @@ function parseRankCards(html) {
   return out;
 }
 function parseChigua(html) {
+  // 新源站博客页卡片为 <a class="hg-cate-feed__card" href="/archives/{id}/">，兼容旧 hg-post-card
   const starts = [];
-  const re = /<a[^>]*class="[^"]*hg-post-card[^"]*"[^>]*>/g;
+  const re = /<a[^>]*class="[^"]*hg-(?:post-card|cate-feed__card)[^"]*"[^>]*>/g;
   let m;
   while ((m = re.exec(html))) starts.push(m.index);
   const out = [];
@@ -250,11 +272,11 @@ function parseChigua(html) {
     if (!hm) continue;
     const pid = hm[1];
     if (seen[pid]) continue;
-    const tm = b.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i);
+    const tm = b.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i) || b.match(/data-track-item-name="([^"]+)"/i);
     const name = cleanTitle(tm ? tm[1] : '');
     if (!name || name.length > 120) continue;
     const im = b.match(/<img[^>]+data-src="([^"]+)"/i) || b.match(/<img[^>]+src="([^"]+)"/i);
-    const mm = b.match(/hg-post-card__meta[^>]*>([\s\S]*?)<\/p>/i);
+    const mm = b.match(/hg-(?:post-card__meta|cate-feed__meta)[^>]*>([\s\S]*?)<\/p>/i);
     seen[pid] = 1;
     out.push({ vod_id: 'archives_' + pid, vod_name: name, vod_pic: imageProxy(im ? im[1] : ''), vod_remarks: mm ? cleanTitle(mm[1]) : '吃瓜', vod_tags: [], vod_desc: '' });
   }
@@ -330,8 +352,8 @@ async function topics(slug, page, size) {
   return { list: cards.slice(0, size), page, pagecount: pm ? Number(pm[1]) : 1, total: cards.length, limit: size, source: 'html' };
 }
 async function chigua(cate, page, size) {
-  const base = cate && cate !== 'all' ? '/chigua/' + encodeURIComponent(cate) : '/chigua';
-  const html = await getHtml(SITE + base + '/' + (page > 1 ? 'page/' + page + '/' : ''));
+  const base = cate && cate !== 'all' ? '/blog/' + encodeURIComponent(cate) : '/blog';
+  const html = await getHtml(SITE + base + (page > 1 ? '/page/' + page + '/' : '/'));
   const out = parseChigua(html);
   const pm = html.match(/data-pages="(\d+)"/);
   return { list: out.slice(0, size), page, pagecount: pm ? Number(pm[1]) : 1, total: out.length, limit: size, source: 'html' };
@@ -405,7 +427,7 @@ async function detail(id) {
   };
 }
 async function search(keyword, page, size) {
-  const api = await getJson(SITE + '/api/search?keyword=' + encodeURIComponent(keyword) + '&page=' + page + '&size=' + size);
+  const api = await getJson(SITE + '/api/search?q=' + encodeURIComponent(keyword) + '&page=' + page + '&size=' + size);
   if (api && api.data && Array.isArray(api.data.items) && api.data.items.length) {
     const p = api.data.pagination || {};
     return { list: api.data.items.map(fromApiItem), page: p.page || page, pagecount: p.pages || 1, total: p.total || api.data.items.length, limit: p.size || size, source: 'api' };
@@ -420,7 +442,7 @@ async function media(url) {
   if (!/^https?:\/\//i.test(url || '')) return fallback();
   let r = null;
   try {
-    r = await fetch(url, { headers: { 'User-Agent': UA, 'Referer': SITE + '/' } });
+    r = await fetch(url, { headers: cdnHeaders() });
   } catch (e) {
     return fallback();
   }
@@ -437,7 +459,7 @@ async function proxyRaw(url, origin) {
   if (!/^https?:\/\//i.test(url || '')) return new Response(null, { status: 400, headers: CORS });
   let r = null;
   try {
-    r = await fetch(url, { headers: { 'User-Agent': UA, 'Referer': SITE + '/' } });
+    r = await fetch(url, { headers: cdnHeaders() });
   } catch (e) {
     return new Response(null, { status: 502, headers: CORS });
   }
@@ -498,6 +520,10 @@ function m3u8Info(text) {
 // 握手：ECDH P-256 -> HKDF-SHA256 派生双密钥 -> AES-GCM 双向加密。
 const DX_PROTOCOL='dx150-edge-v1';
 const DX_EP={user:'/api/user/request',playback:'/api/playback/request',public:'/api/public/request',dynamic:'/api/dynamic/request'};
+// 加密通道只对白名单 Origin 放行：源站对 github.io 等外部 Origin 返回 403，Worker 出口不带 Origin 才能握手。
+const ALLOWED_ORIGINS = ['https://drdrdrrddrdr.github.io'];
+const SIGN_SECRET = 'hg-dx150-2026-11-w7Qm4pLz';
+let _hk = null;
 function dxB64u(b){let s='';for(let i=0;i<b.length;i+=8192)s+=String.fromCharCode.apply(null,b.subarray(i,i+8192));return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');}
 function dxUb64u(v){const s=atob(v.replace(/-/g,'+').replace(/_/g,'/'));const b=new Uint8Array(s.length);for(let i=0;i<s.length;i++)b[i]=s.charCodeAt(i);return b;}
 function dxUb64(v){const s=atob(v);const b=new Uint8Array(s.length);for(let i=0;i<s.length;i++)b[i]=s.charCodeAt(i);return b;}
@@ -547,6 +573,7 @@ async function playViaDx(id,ep){
   if(r.status!==200)return null;
   const d=JSON.parse(r.body).data||{};
   const st=d.streams||{};
+  if(d.cdn)_cdn=d.cdn;
   return {url:st.main||st.preview||'',hevc:st.hevc||'',cdn:d.cdn||{},duration:0};
 }
 
@@ -602,6 +629,10 @@ async function handle(request) {
   if (request.method === 'OPTIONS') return new Response(null, { headers: CORS });
   const url = new URL(request.url);
   const origin = url.origin;
+  const reqOrigin = request.headers.get('Origin') || '';
+  if (reqOrigin && ALLOWED_ORIGINS.indexOf(reqOrigin) < 0) {
+    return json({ error: 'origin not allowed' }, 403);
+  }
   try {
     if (url.pathname === '/hls.js') return hlsLib();
     if (url.pathname === '/media') return media(url.searchParams.get('url'));
@@ -611,6 +642,10 @@ async function handle(request) {
     }
 
     const p = url.pathname.slice(4);
+    // 反爬：业务接口校验 X-HG-Ts / X-HG-Sig（/api/ 与 /api/categories 免签）
+    if (p !== '/' && p !== '/categories' && !(await verifySig(request, url))) {
+      return json({ error: 'sig:invalid' }, 403);
+    }
     const page = Math.max(1, Number(url.searchParams.get('page') || 1) || 1);
     const size = Math.min(60, Math.max(1, Number(url.searchParams.get('size') || 24) || 24));
     const sort = url.searchParams.get('sort') || 'latest';
@@ -644,9 +679,7 @@ async function handle(request) {
           if (dx && dx.url) {
             let probe = null;
             try {
-              const hdr = { 'User-Agent': UA, 'Referer': SITE + '/' };
-              if (dx.cdn && dx.cdn.authKey) hdr[dx.cdn.authKey] = dx.cdn.authValue || '';
-              const pr = await fetch(dx.url, { headers: hdr });
+              const pr = await fetch(dx.url, { headers: cdnHeaders() });
               if (pr.ok) {
                 const t = await pr.text();
                 let sec = 0; const re = /#EXTINF:([\d.]+)/g; let m;
