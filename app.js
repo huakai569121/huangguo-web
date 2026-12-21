@@ -106,16 +106,23 @@ function mediaUrl(p) {
   return p;
 }
 
-// 生成 img 标签。源站封面是密文，直接放 src 会裂图，
-// 所以把地址放进 data-src，等解密完再替换 src。
+// 生成 img 标签。
+// Worker 的 /media 接口已把封面解密成明文图片并返回 CORS，
+// 浏览器 <img src> 可直接显示，无需前端再解密。只有源站原始密文 URL
+// （http 直链）才需要 data-src + JS 解密，那种极少见。
 function imgTag(url, alt, cls) {
   const real = mediaUrl(url);
   const ph = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
     '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="320"><rect width="240" height="320" fill="#1a1a1a"/><text x="120" y="165" fill="#555" font-size="15" text-anchor="middle">黄果</text></svg>'
   );
   const klass = cls ? ' class="' + cls + '"' : '';
-  const attr = real ? ' data-src="' + esc(real) + '"' : '';
-  return '<img src="' + ph + '"' + attr + klass + ' loading="lazy" alt="' + esc(alt || '') + '">';
+  if (!real) return '<img src="' + ph + '"' + klass + ' loading="lazy" alt="' + esc(alt || '') + '">';
+  // /media /raw /hls.js 是 Worker 代理，已解密/明文，直接 src
+  if (/^\/(media|raw|hls\.js)/.test(url) || /^https?:\/\/huangguo\.zhouxunmi\.top\/(media|raw)/.test(real)) {
+    return '<img src="' + esc(real) + '"' + klass + ' loading="lazy" alt="' + esc(alt || '') + '" onerror="this.onerror=null;this.src=\'' + ph + '\'">';
+  }
+  // 其他源站直链（可能是密文）走旧的 data-src 解密链路
+  return '<img src="' + ph + '" data-src="' + esc(real) + '"' + klass + ' loading="lazy" alt="' + esc(alt || '') + '">';
 }
 
 // ===== 路径翻译 =====
