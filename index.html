@@ -15,7 +15,7 @@
     <a href="topics.html">专辑专题</a>
     <a href="chigua.html">黄果吃瓜</a>
     <a href="api.html">接口</a>
-    <a href="https://huangguoai.com" target="_blank" rel="noreferrer">官方站 ↗</a>
+    <a href="https://huangguodrama.io" target="_blank" rel="noreferrer">官方站 ↗</a>
   </nav>
 </header>
 
@@ -58,8 +58,8 @@ async function loadPage(reset) {
   try {
     const next = reset ? 1 : STATE.page + 1;
     const d = STATE.searching
-      ? await api('/search/' + encodeURIComponent(STATE.query) + '?page=' + next + '&size=' + PAGE_SIZE)
-      : await api('/category/' + STATE.cat + '?page=' + next + '&size=' + PAGE_SIZE + '&sort=' + STATE.sort);
+      ? await getSearch(STATE.query, next, PAGE_SIZE)
+      : await getCategory(STATE.cat, STATE.sort, next, PAGE_SIZE);
     const list = d.list || [];
     STATE.page = d.page || next;
     STATE.pages = d.pagecount || 1;

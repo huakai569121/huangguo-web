@@ -15,7 +15,7 @@
     <a href="topics.html">专辑专题</a>
     <a class="active" href="chigua.html">黄果吃瓜</a>
     <a href="api.html">接口</a>
-    <a href="https://huangguoai.com" target="_blank" rel="noreferrer">官方站 ↗</a>
+    <a href="https://huangguodrama.io" target="_blank" rel="noreferrer">官方站 ↗</a>
   </nav>
 </header>
 
@@ -53,7 +53,7 @@ async function loadPage(reset) {
   setStatus($('#status'), '加载中…');
   try {
     const next = reset ? 1 : STATE.page + 1;
-    const d = await api('/chigua?cate=' + STATE.cate + '&page=' + next + '&size=' + PAGE_SIZE);
+    const d = await getChigua(STATE.cate, next, PAGE_SIZE);
     const list = d.list || [];
     STATE.page = d.page || next;
     STATE.pages = d.pagecount || 1;

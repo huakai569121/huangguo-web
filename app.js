@@ -6,7 +6,7 @@
 // 浏览器完全可以自己解析。Cloudflare Workers 免费档的 10 万次每天是按账号算的，
 // 多开 Worker 不会增加额度，只会把同一份额度分着用。
 // 直连后 Worker 只承担封面的 AES 解密，请求量能降一个数量级。
-const SITE = 'https://huangguoai.io';
+const SITE = 'https://huangguodrama.io';
 // Worker 只做兜底。留一个就够，额度是账号级的。
 const WORKER = 'https://huangguo.zhouxunmi.top';
 const PAGE_SIZE = 50; // 一页 50 条
@@ -30,6 +30,15 @@ function looksLikeImage(u) {
   return /\.(jpg|jpeg|png|webp)(\?|$)/i.test(u);
 }
 
+function magicType(b) {
+  if (!b || b.length < 3) return '';
+  if (b[0] === 255 && b[1] === 216) return 'image/jpeg';
+  if (b[0] === 137 && b[1] === 80 && b[2] === 78) return 'image/png';
+  if (b[0] === 82 && b[1] === 73) return 'image/webp';
+  if (b[0] === 71 && b[1] === 73) return 'image/gif';
+  return '';
+}
+
 async function decryptCover(url) {
   if (!looksLikeImage(url)) return '';
   if (coverCache.has(url)) return coverCache.get(url);
@@ -37,6 +46,15 @@ async function decryptCover(url) {
     const r = await fetch(url);
     if (!r.ok) return '';
     const buf = new Uint8Array(await r.arrayBuffer());
+    // 源站封面为明文图片时直接用 dataURL，不再走 AES 解密
+    const m = magicType(buf);
+    if (m) {
+      let bin0 = '';
+      for (let i = 0; i < buf.length; i += 8192) bin0 += String.fromCharCode.apply(null, buf.subarray(i, i + 8192));
+      const d0 = 'data:' + m + ';base64,' + btoa(bin0);
+      coverCache.set(url, d0);
+      return d0;
+    }
     if (!buf.length || buf.length % 16) return '';
     const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(IMG_KEY), 'AES-CBC', false, ['decrypt']);
     const plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-CBC', iv: new TextEncoder().encode(IMG_IV) }, key, buf));
@@ -143,8 +161,9 @@ async function api(path, options) {
     if (!r.ok) throw Error('HTTP ' + r.status);
     return shapeResponse(path, await r.json());
   } catch (e) {
-    // 直连失败才回落 Worker，路径用原始的 Worker 风格
-    const r2 = await fetch(WORKER + '/api' + path, Object.assign({ headers: Object.assign({}, UA_HEADERS) }, options || {}));
+    // 直连失败才回落 Worker，路径用原始的 Worker 风格；Worker 业务接口校验签名
+    const sig = await signHeaders('/api' + path);
+    const r2 = await fetch(WORKER + '/api' + path, Object.assign({ headers: Object.assign({}, UA_HEADERS, sig) }, options || {}));
     if (!r2.ok) throw e;
     return await r2.json();
   }
@@ -172,7 +191,7 @@ function remarksOf(it) {
 
 function fromItem(it) {
   return {
-    vod_id: String(it.id),
+    vod_id: String(it.id || it.video_id || ''),
     vod_name: cleanTitle(it.title),
     vod_pic: mediaUrl(it.cover || ''),
     vod_remarks: remarksOf(it),
@@ -187,7 +206,8 @@ function fromItem(it) {
 function cardHtml(x) {
   const score = x.vod_score ? `<i class="score">${esc(String(x.vod_score))}</i>` : '';
   const pic = x.vod_pic ? imgTag(x.vod_pic, x.vod_name) : '<span>黄果</span>';
-  return `<article class="card" data-id="${esc(x.vod_id)}">`
+  const href = x.vod_href ? ` data-href="${esc(x.vod_href)}"` : '';
+  return `<article class="card" data-id="${esc(x.vod_id)}"${href}>`
     + `<div class="cover">${pic}${score}</div>`
     + `<div class="card-body"><h3>${esc(x.vod_name)}</h3><p>${esc(x.vod_remarks || '黄果短剧')}</p></div></article>`;
 }
@@ -261,6 +281,7 @@ function bindCards(el) {
     c.onclick = () => {
       const id = c.dataset.id;
       if (/^topic_/.test(id)) location.href = 'topics.html?slug=' + encodeURIComponent(id.replace('topic_', ''));
+      else if (c.dataset.href) location.href = c.dataset.href;
       else location.href = 'play.html?id=' + encodeURIComponent(id) + '&ep=1';
     };
   });
@@ -312,56 +333,43 @@ async function loadMeta() {
   return { cats: CATS_FALLBACK, sorts: SORTS_FALLBACK };
 }
 
-// ===== 页面级接口：直连源站并归一化 =====
+// ===== 页面级接口：统一走 Worker（源站新接口结构/跨域/加密由 Worker 处理） =====
+async function wapi(path) {
+  const sig = await signHeaders('/api' + path);
+  const r = await fetch(WORKER + '/api' + path, { headers: Object.assign({ 'Accept': 'application/json, text/plain, */*' }, sig) });
+  if (!r.ok) throw Error('HTTP ' + r.status);
+  return r.json();
+}
 async function getCategory(tid, sort, page, size) {
-  const q = '/videos/category/' + encodeURIComponent(tid) + '?page=' + page + '&size=' + size + '&sort=' + encodeURIComponent(sort || 'latest');
-  const d = await api(q);
-  const items = (d && d.data && d.data.items) || [];
-  const pg = (d && d.data && d.data.pagination) || {};
-  return { list: items.map(fromItem), page: pg.page || page, total: pg.total || 0, hasMore: items.length >= size };
+  const d = await wapi('/category/' + encodeURIComponent(tid) + '?page=' + page + '&size=' + size + '&sort=' + encodeURIComponent(sort || 'latest'));
+  const list = (d && d.list) || [];
+  return { list, page: (d && d.page) || page, pagecount: (d && d.pagecount) || 1, total: (d && d.total) || list.length, source: (d && d.source) || 'worker' };
 }
-
 async function getDetail(id) {
-  const d = await api('/videos/' + encodeURIComponent(id));
-  const it = (d && d.data) || {};
-  const eps = [];
-  const n = Number(it.episode_count || it.total_episodes || 1);
-  for (let i = 1; i <= n; i++) eps.push({ ep: String(i), url: SITE + '/video/' + id + '/' });
-  return { item: fromItem(it), episodes: eps, raw: it };
+  const d = await wapi('/detail/' + encodeURIComponent(id));
+  const it = (d && d.list && d.list[0]) || {};
+  return { item: it, episodes: it.episodes || [], raw: it };
 }
-
-async function getTopics() {
-  const d = await api('/topics');
-  const items = (d && d.data && d.data.items) || [];
-  return items.map((t, i) => ({
-    vod_id: 'topic_' + (t.slug || i),
-    vod_name: cleanTitle(t.title),
-    vod_pic: mediaUrl(t.cover || ''),
-    vod_remarks: (t.video_count || t.count || 0) + ' 部'
-  }));
+async function getTopics(slug, page, size) {
+  const q = slug ? '/topics?slug=' + encodeURIComponent(slug) + '&page=' + page + '&size=' + size : '/topics?size=' + size;
+  const d = await wapi(q);
+  const list = (d && d.list) || [];
+  return { list, page: (d && d.page) || page, pagecount: (d && d.pagecount) || 1, total: (d && d.total) || list.length };
 }
-
 async function getChigua(cate, page, size) {
-  const d = await api('/chigua?cate=' + encodeURIComponent(cate || 'all') + '&page=' + page + '&size=' + size);
-  const items = (d && d.data && d.data.items) || [];
-  return {
-    list: items.map((p) => ({
-      vod_id: String(p.id),
-      vod_name: cleanTitle(p.title || p.content || ''),
-      vod_pic: mediaUrl(p.cover || ''),
-      vod_remarks: p.created_at || ''
-    })),
-    total: (d && d.data && d.data.pagination && d.data.pagination.total) || 0
-  };
+  const d = await wapi('/chigua?cate=' + encodeURIComponent(cate || 'all') + '&page=' + page + '&size=' + size);
+  const list = (d && d.list) || [];
+  return { list, page: (d && d.page) || page, pagecount: (d && d.pagecount) || 1, total: (d && d.total) || list.length };
 }
-
+async function getRanks(type, page, size) {
+  const d = await wapi('/ranks/' + encodeURIComponent(type || 'hot') + '?page=' + page + '&size=' + size);
+  const list = (d && d.list) || [];
+  return { list, page: (d && d.page) || page, pagecount: (d && d.pagecount) || 1, total: (d && d.total) || list.length };
+}
 async function getSearch(kw, page, size) {
-  const d = await api('/search?q=' + encodeURIComponent(kw) + '&page=' + page + '&size=' + size);
-  const items = (d && d.data && d.data.items) || [];
-  return {
-    list: items.map(fromItem),
-    total: (d && d.data && d.data.pagination && d.data.pagination.total) || 0
-  };
+  const d = await wapi('/search/' + encodeURIComponent(kw) + '?page=' + page + '&size=' + size);
+  const list = (d && d.list) || [];
+  return { list, page: (d && d.page) || page, pagecount: (d && d.pagecount) || 1, total: (d && d.total) || list.length };
 }
 
 // ===== 浏览器端取播放地址：直连源站的加密通道 =====

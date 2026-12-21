@@ -60,6 +60,7 @@
       <h1 id="title">加载中…</h1>
       <div class="tags" id="tags"></div>
       <p class="desc" id="desc"></p>
+      <div class="desc hg-article" id="article" style="display:none"></div>
       <div class="ep-block">
         <div class="ep-head"><span class="section-label">EPISODES · 选集</span><span id="ep-count"></span></div>
         <div class="episodes" id="episodes"></div>
@@ -242,7 +243,7 @@ function step(delta){
 
 async function loadRelated(id){
   try{
-    const d=await api('/category/ai-duanju?page=1&size=6&sort=latest');
+    const d=await getCategory('ai-duanju','latest',1,6);
     const list=(d.list||[]).filter(x=>String(x.vod_id)!==String(id)).slice(0,6);
     $('#related').innerHTML=list.map(x=>`<article class="card" data-id="${esc(x.vod_id)}"><div class="cover">${x.vod_pic?imgTag(x.vod_pic,x.vod_name):'<span>黄果</span>'}</div><div class="card-body"><h3>${esc(x.vod_name)}</h3><p>${esc(x.vod_remarks||'')}</p></div></article>`).join('');
     $('#related').querySelectorAll('.card').forEach(c=>c.onclick=()=>{location.href='play.html?id='+encodeURIComponent(c.dataset.id)+'&ep=1'});
@@ -255,7 +256,7 @@ async function init(){
   if(!id){$('#title').textContent='缺少剧集参数';setPlayerStatus('请从首页选择剧集进入','bad');return}
   DATA.id=id;
   try{
-    const x=(await api('/detail/'+encodeURIComponent(id))).list?.[0];
+    const x=(await getDetail(id)).item;
     if(!x)throw Error('详情为空');
     DATA.list=x;
     DATA.episodes=x.episodes||[];
@@ -277,6 +278,20 @@ async function init(){
       if(e.key==='ArrowLeft')step(-1);
       if(e.key==='ArrowRight')step(1);
     });
+    if(String(id).indexOf('archives_')===0){
+      const html=x.content||'';
+      $('#player-box').style.display='none';
+      $('#player-status').style.display='none';
+      $('#episodes').innerHTML='';
+      $('#ep-count').textContent='图文';
+      $('#article').style.display='';
+      $('#article').innerHTML=html||'<p>暂无正文</p>';
+      $('#article').querySelectorAll('img').forEach(im=>{im.loading='lazy';im.style.maxWidth='100%';im.style.height='auto';im.style.borderRadius='8px';im.style.margin='8px 0';});
+      $('#btn-prev').style.display='none';
+      $('#btn-next').style.display='none';
+      loadRelated(id);
+      return;
+    }
     bindControls();
     loadRelated(id);
     loadEpisode(ep,false);

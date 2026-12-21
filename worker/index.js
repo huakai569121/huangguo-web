@@ -361,19 +361,22 @@ async function chigua(cate, page, size) {
 async function detail(id) {
   if (/^archives_/.test(id)) {
     const pid = id.replace('archives_', '');
-    const html = await getHtml(SITE + '/archives/' + pid + '/');
-    const h1 = (html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i) || [])[1];
-    const tt = (html.match(/<title>([\s\S]*?)<\/title>/i) || [])[1];
-    let name = cleanTitle(h1 || tt);
+    const post = await getJson(SITE + '/api/posts/' + encodeURIComponent(pid));
+    const d = (post && post.data) || {};
+    let name = cleanTitle(d.title || '');
     if (!name) name = '吃瓜' + pid;
-    let v = '';
-    const vm = html.match(/<video[^>]+src="(https?:\/\/[^"]+)"/i) || html.match(/<iframe[^>]+src="(https?:\/\/[^"]+)"/i) || html.match(/(https?:\/\/[^\s"'<>]+\.(?:m3u8|mp4)[^\s"'<>]*)/i);
-    if (vm) v = vm[1];
+    let content = String(d.content || '');
+    content = content.replace(/<img[^>]+data-src="([^"]+)"[^>]*>/gi, '<img src="/media?url=' + '$1' + '" referrerpolicy="no-referrer">');
+    content = content.replace(/<img[^>]+src="([^"]+)"[^>]*>/gi, function (m, u) {
+      if (u.indexOf('/media?url=') === 0) return m;
+      return '<img src="/media?url=' + encodeURIComponent(abs(u)) + '" referrerpolicy="no-referrer">';
+    });
     return {
       list: [{
-        vod_id: id, vod_name: name, vod_pic: imageProxy(coverOf(html)),
-        vod_remarks: '吃瓜', vod_desc: '', vod_tags: [],
-        episodes: v ? [{ ep: '1', url: v, title: epTitle(1) }] : []
+        vod_id: id, vod_name: name, vod_pic: imageProxy(d.cover || ''),
+        vod_remarks: '吃瓜', vod_desc: cleanTitle(d.desc || ''), vod_tags: [],
+        content: content,
+        episodes: []
       }]
     };
   }

@@ -15,7 +15,7 @@
     <a class="active" href="topics.html">专辑专题</a>
     <a href="chigua.html">黄果吃瓜</a>
     <a href="api.html">接口</a>
-    <a href="https://huangguoai.com" target="_blank" rel="noreferrer">官方站 ↗</a>
+    <a href="https://huangguodrama.io" target="_blank" rel="noreferrer">官方站 ↗</a>
   </nav>
 </header>
 
@@ -52,9 +52,7 @@ async function loadPage(reset) {
   setStatus($('#status'), '加载中…');
   try {
     const next = reset ? 1 : STATE.page + 1;
-    const d = STATE.slug
-      ? await api('/topics?slug=' + encodeURIComponent(STATE.slug) + '&page=' + next + '&size=' + PAGE_SIZE)
-      : await api('/topics?size=' + PAGE_SIZE);
+    const d = await getTopics(STATE.slug, next, PAGE_SIZE);
     const list = d.list || [];
     STATE.page = d.page || next;
     STATE.pages = d.pagecount || 1;
@@ -82,7 +80,7 @@ window.addEventListener('scroll', () => {
 
 async function init() {
   try {
-    const d = await api('/topics');
+    const d = await getTopics('', 1, PAGE_SIZE);
     STATE.topics = d.list || [];
   } catch (e) { STATE.topics = []; }
   const items = [{ n: '全部专辑', v: '' }].concat(STATE.topics.map((t) => ({ n: t.vod_name, v: t.vod_id.replace('topic_', '') })));
