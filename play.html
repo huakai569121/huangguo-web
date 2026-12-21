@@ -279,7 +279,7 @@ async function init(){
       if(e.key==='ArrowRight')step(1);
     });
     if(String(id).indexOf('archives_')===0){
-      const html=x.content||'';
+      const html=(x.content||'').replace(/(src|href)="\/(media|raw)\?/g, (m,a,b)=>a+'="'+WORKER+'/'+b+'?');
       $('#player-box').style.display='none';
       $('#player-status').style.display='none';
       $('#episodes').innerHTML='';

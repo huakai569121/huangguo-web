@@ -96,6 +96,9 @@ async function signHeaders(pathWithQuery) {
 function mediaUrl(p) {
   if (!p) return '';
   if (/^https?:\/\//i.test(p)) return p;
+  // Worker 返回的 /media?url=... 是它自己的代理接口，必须拼到 Worker 域名；
+  // 源站没有 /media 接口，拼到 SITE 会 404，封面就裂了。
+  if (/^\/(media|raw|hls\.js)/.test(p)) return WORKER + p;
   if (p.charAt(0) === '/') return SITE + p;
   return p;
 }
